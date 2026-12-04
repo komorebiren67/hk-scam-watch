@@ -12,6 +12,7 @@ Folder layout:
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -354,6 +355,24 @@ def load_data():
 
 codebook, searches, trends, press, monthly = load_data()
 
+
+@st.cache_data
+def load_validation():
+    """Third-round Google data (each term requested on its own). Returns None if the files are missing."""
+    try:
+        v = pd.read_csv(DATA / "validation_trends.csv", encoding="utf-8-sig", keep_default_na=False)
+        w = pd.read_csv(DATA / "raw_validation_weekly.csv", encoding="utf-8-sig", keep_default_na=False)
+    except FileNotFoundError:
+        return None, None
+    v["date"] = pd.to_datetime(v["date"])
+    v["interest_mean"] = pd.to_numeric(v["interest_mean"], errors="coerce").fillna(0)
+    w["week_start"] = pd.to_datetime(w["week_start"])
+    w["interest"] = pd.to_numeric(w["interest"], errors="coerce").fillna(0)
+    return v, w
+
+
+val_trends, val_weekly = load_validation()
+
 rising = searches[(searches["type"] == "rising") & searches["is_first"] & ~searches["is_generic"]]
 press_rel = press[press["is_relevant"]]               # scam-related releases
 press_core = press_rel[~press_rel["is_template"]]     # without routine HKMA bank notices
@@ -416,6 +435,142 @@ def persistence(term):
     g = trends[trends["term"] == term].sort_values("date")
     first = g.loc[g["interest"] > 0, "date"].min()
     return (g.loc[g["date"] >= first, "interest"] > 0).mean() * 100
+
+
+# Third-round series: how each one is matched to press releases
+VAL_SERIES = {
+    "A1": ("Fake courier & toll messages", "type", "Logistics/public service impersonation"),
+    "A2": ("Impersonation of officials", "type", "Government/law enforcement impersonation"),
+    "A3": ("Anti-scam resources", "type", "Anti-scam resources"),
+    "A4": ("Scam compounds", "type", "Cross-border scam compounds"),
+    "A5": ("Insurance & financial impersonation", "type", "Insurance/financial impersonation"),
+    "B1": ("HKeToll", "case", "易通行|HKeToll"),
+    "B2": ("WhatsApp", "case", "WhatsApp"),
+    "B3": ("Cambodia scam compounds", "case", "柬埔寨|東南亞|緬甸"),
+    "B4": ("Hong Kong Post", "case", "香港郵政"),
+    "B5": ("Department of Health", "case", "衞生署"),
+    "B6": ("Consumption vouchers", "case", "消費券"),
+    "B7": ("Inland Revenue Department", "case", "稅務"),
+    "B8": ("Water Supplies Department", "case", "水務"),
+}
+
+
+def val_releases(sid):
+    """Non-routine press releases that match a third-round series."""
+    label, kind, key = VAL_SERIES[sid]
+    if kind == "type":
+        return press_core[press_core["category_en"] == key].sort_values("date")
+    return press_core[press_core["title"].str.contains(key, regex=True)].sort_values("date")
+
+
+@st.cache_data
+def val_summary():
+    """One row per series: data coverage, first and peak months, same-month r and its circular-shift p."""
+    months = pd.date_range("2020-01-01", "2025-12-01", freq="MS")
+    rows = []
+    for sid, (label, kind, _) in VAL_SERIES.items():
+        s = (val_trends[val_trends["series_id"] == sid].set_index("date")["interest_mean"]
+             .reindex(months, fill_value=0))
+        rel = val_releases(sid)
+        g = rel.groupby(rel["date"].dt.to_period("M").dt.start_time).size().reindex(months, fill_value=0)
+        r = p = np.nan
+        if s.std() > 0 and g.std() > 0:
+            r = float(np.corrcoef(s.values, g.values)[0, 1])
+            shifted = [np.corrcoef(np.roll(s.values, k), g.values)[0, 1] for k in range(1, len(months))]
+            p = float(np.mean(np.array(shifted) >= r - 1e-12))
+        rows.append(dict(sid=sid, label=label, kind=kind, nonzero=float((s > 0).mean()), releases=int(g.sum()),
+                         first_s=s[s > 0].index.min() if (s > 0).any() else None,
+                         peak_s=s.idxmax() if (s > 0).any() else None,
+                         first_r=g[g > 0].index.min() if (g > 0).any() else None,
+                         peak_r=g.idxmax() if (g > 0).any() else None, r=r, p=p))
+    return pd.DataFrame(rows)
+
+
+def val_label(row):
+    """Name shown in the drop-down for a third-round series."""
+    if row["kind"] == "type":
+        return f'{row["label"]} (scam type)'
+    return f'{row["label"]} (searched alone)' if row["label"] in TERM_BY_EN else row["label"]
+
+
+def draw_val_series(sid):
+    """Monthly search interest for one third-round series plus its matching press releases."""
+    vs = val_summary()
+    row = vs[vs["sid"] == sid].iloc[0]
+    months = pd.date_range("2020-01-01", "2025-12-01", freq="MS")
+    s = (val_trends[val_trends["series_id"] == sid].set_index("date")["interest_mean"]
+         .reindex(months, fill_value=0))
+    rel = val_releases(sid)
+    query = val_trends.loc[val_trends["series_id"] == sid, "query"].iloc[0]
+    fig = go.Figure()
+    lay = dict(height=290, xaxis=YEAR_TICKS, hovermode="closest",
+               yaxis=dict(range=[-14, 105], side="right", gridcolor="#ECECEF"))
+    if row["kind"] == "type":
+        # many releases: monthly bars read better than a row of diamonds
+        g = rel.groupby(rel["date"].dt.to_period("M").dt.start_time).size().reindex(months, fill_value=0)
+        legend([(f"Search interest: {query}", SEARCH, None), ("Press releases per month (bars, left axis)", GOV, None)])
+        fig.add_bar(x=months, y=g.values, marker_color=GOV, yaxis="y2", marker_line_width=0, showlegend=False,
+                    hovertemplate="%{x|%b %Y}: %{y} releases<extra></extra>")
+        lay["yaxis2"] = dict(overlaying="y", side="left", showgrid=False,
+                             range=[-max(4, g.max() * 2.2) * 14 / 105, max(4, g.max() * 2.2)])
+        lay["bargap"] = 0.2
+    else:
+        legend([(f"Search interest: {query}", SEARCH, None), ("Press release (◆)", GOV_TXT, None)])
+    fig.add_scatter(x=months, y=s.values, mode="lines", line_shape="spline", showlegend=False,
+                    line=dict(color=SEARCH, width=2.2), fill="tozeroy", fillcolor=rgba(SEARCH, 0.18),
+                    hovertemplate="%{x|%b %Y}: interest %{y:.0f}<extra></extra>")
+    if row["kind"] == "case" and len(rel):
+        fig.add_scatter(x=rel["date"], y=[-7] * len(rel), mode="markers", showlegend=False,
+                        marker=dict(symbol="diamond", size=10, color=GOV_TXT),
+                        text=rel["title"].str.replace("&nbsp;", "", regex=False).str.strip(),
+                        hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>")
+    fig.update_layout(**lay)
+    show_chart(fig)
+    fmt = lambda d: f"{d:%b %Y}" if d is not None and not pd.isna(d) else "–"
+    r_txt = "–" if np.isnan(row["r"]) else signed(row["r"])
+    p_txt = "" if np.isnan(row["p"]) else ("p < 0.02" if row["p"] == 0 else f"p = {row['p']:.2f}")
+    mgrid([
+        mbox("Same-month correlation (r)", r_txt, p_txt),
+        mbox("Search peak", fmt(row["peak_s"]), f"first searches {fmt(row['first_s'])}"),
+        mbox("Press release peak", fmt(row["peak_r"]),
+             f"first release {fmt(row['first_r'])}, {row['releases']} in total"),
+    ])
+    verdict, vcls = val_verdict(row)
+    note = (f'<span class="badge {vcls}">{verdict}</span> &nbsp;Search interest registered in '
+            f'{row["nonzero"] * 100:.0f}% of the 72 months.')
+    if row["nonzero"] < 0.5:
+        note += (" Google returns zero when too few people search for a term, so this line is mostly flat; "
+                 "read r with care.")
+    html(f'<div class="box-s">{note}</div>')
+    src("Google Trends, Hong Kong, this term requested on its own (0–100 within the term, average of three "
+        "pulls); info.gov.hk non-routine releases. p comes from shifting the search line round the calendar")
+
+
+def val_verdict(row):
+    """Plain-language label for one series (used as a badge)."""
+    if row["releases"] < 5:
+        return "Too few releases", "grey"
+    if not np.isnan(row["r"]) and row["r"] >= 0.3 and row["p"] < 0.05:
+        return "Moved together", "grn"
+    if row["nonzero"] <= 0.10:
+        return "Warned, rarely searched", "red"
+    if not np.isnan(row["r"]) and row["r"] >= 0.1:
+        return "Weak link", "pur"
+    return "Out of step", "red"
+
+
+def yearly_rho():
+    """Spearman's rho between the two category rankings, by year and with a one-year lag."""
+    S = pd.crosstab(rising["category_en"], rising["year"]).reindex(index=COMP_CATS, columns=YEARS, fill_value=0)
+    G = pd.crosstab(press_core["category_en"], press_core["date"].dt.year).reindex(
+        index=COMP_CATS, columns=YEARS, fill_value=0)
+    rho = lambda a, b: pd.Series(a).rank().corr(pd.Series(b).rank())
+    out = []
+    for y in YEARS:
+        out.append(dict(year=y, same=rho(S[y].values, G[y].values),
+                        s_then_g=rho(S[y].values, G[y + 1].values) if y + 1 in YEARS else np.nan,
+                        g_then_s=rho(G[y].values, S[y + 1].values) if y + 1 in YEARS else np.nan))
+    return pd.DataFrame(out)
 
 
 WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
@@ -873,33 +1028,130 @@ def page_story():
              'appearance; 50% or more counts as sustained.</div>')
 
         with box("detail"):
-            names = {TERM_EN[t]: t for t in TERM_EN}
+            names = {TERM_EN[t]: ("old", t) for t in TERM_EN}
+            if val_trends is not None:
+                for _, r in val_summary().iterrows():
+                    names[val_label(r)] = ("new", r["sid"])
             a, b = st.columns([2, 1])
             with a:
-                box_head("One scam in detail", "Monthly search interest and every matching press release (◆)")
+                box_head("One scam in detail",
+                         f"{len(names)} search series: monthly search interest and the matching press releases")
             with b:
                 pick = st.selectbox("Scam", list(names), index=list(names).index("HKeToll"),
                                     label_visibility="collapsed")
-            term = names[pick]
-            t_df = trends[trends["term"] == term].sort_values("date")
-            matched = matched_press(term)
-            col = TERM_COLORS[pick]
-            fig = go.Figure()
-            fig.add_scatter(x=t_df["date"], y=t_df["interest"], mode="lines", fill="tozeroy", line_shape="spline",
-                            line=dict(color=col, width=2.2), fillcolor=rgba(col, 0.22),
-                            hovertemplate="%{x|%b %Y}: %{y}<extra></extra>", showlegend=False)
-            if len(matched):
-                fig.add_scatter(x=matched["date"], y=[-7] * len(matched), mode="markers", showlegend=False,
-                                marker=dict(symbol="diamond", size=10, color=GOV_TXT), text=matched["title"],
-                                hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>")
-            fig.update_layout(height=290, yaxis=dict(range=[-14, 105], side="right", gridcolor="#ECECEF"),
-                              xaxis=YEAR_TICKS)
-            show_chart(fig)
-            if len(matched):
-                src(f"Google Trends; info.gov.hk. {len(matched)} matching press releases; hover over ◆ for the title")
+            kind, key = names[pick]
+            if kind == "new":
+                draw_val_series(key)
             else:
-                src("Google Trends. No press release names this scam; warnings may have gone out through the "
-                    "SFC or police social media")
+                term = key
+                t_df = trends[trends["term"] == term].sort_values("date")
+                matched = matched_press(term)
+                col = TERM_COLORS[pick]
+                fig = go.Figure()
+                fig.add_scatter(x=t_df["date"], y=t_df["interest"], mode="lines", fill="tozeroy",
+                                line_shape="spline", line=dict(color=col, width=2.2), fillcolor=rgba(col, 0.22),
+                                hovertemplate="%{x|%b %Y}: %{y}<extra></extra>", showlegend=False)
+                if len(matched):
+                    fig.add_scatter(x=matched["date"], y=[-7] * len(matched), mode="markers", showlegend=False,
+                                    marker=dict(symbol="diamond", size=10, color=GOV_TXT), text=matched["title"],
+                                    hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>")
+                fig.update_layout(height=290, yaxis=dict(range=[-14, 105], side="right", gridcolor="#ECECEF"),
+                                  xaxis=YEAR_TICKS)
+                show_chart(fig)
+                if len(matched):
+                    src(f"Google Trends (these five scams share one 0–100 scale, so a small scam looks flat next to "
+                        f"JPEX); info.gov.hk. {len(matched)} matching press releases; hover over ◆ for the title")
+                else:
+                    src("Google Trends. No press release names this scam; warnings may have gone out through the "
+                        "SFC or police social media")
+
+    # ================= month by month (third-round data) =================
+    if val_trends is not None:
+        vs = val_summary()
+        n_rich = int((vs["nonzero"] > 0.5).sum())
+        together = vs[vs.apply(lambda r: val_verdict(r)[0] == "Moved together", axis=1)]
+        with section_card("monthly"):
+            html('<div class="sec-h"><span class="lav">Hong Kong</span> Searches and Warnings, Month by Month</div>'
+                 '<div class="sec-p">The sections above compare six-year totals. Here each search series is lined '
+                 'up with the press releases of the same months, so we can see whether the two moved together and '
+                 'who moved first. These 13 search series were collected separately in November 2026: each term '
+                 'was requested on its own, three times, and averaged. Each one can be opened in “One scam in '
+                 'detail” above.</div>')
+            mgrid([
+                mbox("Search series compared", f"{len(vs)}", "5 scam types and 8 single cases"),
+                mbox("Series with enough data", f"{n_rich} of {len(vs)}", "interest in over half of the 72 months"),
+                mbox("Series that moved with warnings", f"{len(together)} of {len(vs)}",
+                     "all driven by two events: Cambodia (Aug 2022), HKeToll (Nov 2024)"),
+            ])
+
+            # ---- Cambodia, week by week ----
+            with box("weekly"):
+                box_head("Cambodia scam compounds, week by week",
+                         "Weekly data separate the order of events inside August 2022")
+                w = val_weekly[(val_weekly["week_start"] >= "2022-06-01") & (val_weekly["week_start"] <= "2022-12-31")]
+                cam = val_releases("B3")
+                cam = cam[(cam["date"] >= "2022-06-01") & (cam["date"] <= "2022-12-31")]
+                legend([("Weekly search interest: 柬埔寨 詐騙", SEARCH, None),
+                        ("Press release on Southeast Asian job scams", GOV_TXT, None)])
+                fig = go.Figure()
+                fig.add_scatter(x=w["week_start"], y=w["interest"], mode="lines", line_shape="hv",
+                                line=dict(color=SEARCH, width=2.4), fill="tozeroy", fillcolor=rgba(SEARCH, 0.15),
+                                hovertemplate="Week of %{x|%d %b %Y}: interest %{y}<extra></extra>")
+                fig.add_scatter(x=cam["date"], y=[-6] * len(cam), mode="markers",
+                                text=cam["title"].str.replace("&nbsp;", "", regex=False).str.strip(),
+                                marker=dict(symbol="diamond", size=10, color=GOV_TXT),
+                                hovertemplate="%{x|%d %b %Y}<br>%{text}<extra></extra>")
+                if len(cam):
+                    first = cam["date"].min()
+                    fig.add_annotation(x=first, y=-6, ax=60, ay=-70, text=f"First release, {first:%d %b}",
+                                       font=dict(size=12, color=GOV_TXT), arrowcolor=GOV_TXT, showarrow=True)
+                fig.add_annotation(x=pd.Timestamp("2022-08-07"), y=15, ax=-80, ay=-60,
+                                   text="Searches start rising", font=dict(size=12, color="#6B6C74"),
+                                   arrowcolor="#6B6C74", showarrow=True)
+                fig.update_layout(height=300, showlegend=False,
+                                  yaxis=dict(range=[-12, 105], gridcolor="#ECECEF", side="right"),
+                                  xaxis=dict(showline=True, linecolor="#D9DADF", ticks="", dtick="M1",
+                                             tickformat="%b %Y"))
+                show_chart(fig)
+                src("Google Trends weekly data, May 2022 – June 2023 (June–December shown); info.gov.hk. "
+                    "Hover over ◆ for the release title")
+
+            left, right = st.columns([1, 1.15], gap="medium")
+            with left:
+                with box("yearly_rho"):
+                    box_head("Do the rankings match in any single year?",
+                             "Spearman’s ρ between search and warning rankings of 13 scam types")
+                    yr = yearly_rho()
+                    legend([("Same year", SEARCH, None), ("Searches, then next year’s warnings", "#C6B0F7", None),
+                            ("Warnings, then next year’s searches", GOV, None)])
+                    fig = go.Figure()
+                    for col, name, colr in [("same", "Same year", SEARCH),
+                                            ("s_then_g", "Searches → next-year warnings", "#C6B0F7"),
+                                            ("g_then_s", "Warnings → next-year searches", GOV)]:
+                        fig.add_bar(x=yr["year"].astype(str), y=yr[col], name=name, marker_color=colr,
+                                    marker_line_width=0, hovertemplate=f"{name}, %{{x}}: ρ = %{{y:.2f}}<extra></extra>")
+                    fig.add_hline(y=0, line_color="#8B8C94", line_width=1)
+                    fig.update_layout(barmode="group", height=300, showlegend=False, bargap=0.25,
+                                      yaxis=dict(range=[-1, 1], gridcolor="#ECECEF", zeroline=False,
+                                                 title="ρ  (1 = same order, 0 = unrelated)"))
+                    show_chart(fig)
+                    src("Google Trends rising terms; info.gov.hk non-routine releases. No year comes close to "
+                        "significance")
+            with right:
+                with box("val_table"):
+                    box_head("All 13 series", "Same-month correlation between searches and releases")
+                    trs = ""
+                    for _, r in vs.iterrows():
+                        v, c = val_verdict(r)
+                        r_txt = "–" if np.isnan(r["r"]) else signed(r["r"])
+                        trs += (f'<tr><td class="lnk">{r["label"]}'
+                                f'{" <span class=grey>(type)</span>" if r["kind"] == "type" else ""}</td>'
+                                f'<td class="num grey">{r["nonzero"] * 100:.0f}%</td>'
+                                f'<td class="num">{r["releases"]}</td><td class="num">{r_txt}</td>'
+                                f'<td><span class="badge {c}">{v}</span></td></tr>')
+                    html('<div class="tblwrap"><table class="tbl compact"><tr><th>Series</th>'
+                         '<th class="num">Months with searches</th><th class="num">Releases</th>'
+                         f'<th class="num">r</th><th>Result</th></tr>{trs}</table></div>')
 
     # ================= limits =================
     with section_card("limits"):
@@ -917,7 +1169,7 @@ def page_story():
     # sticky section bar
     links = [("top", "grid", "Overview"), ("searches", "chart", "Searches"), ("years", "search", "By year"),
              ("warnings", "bell", "Warnings"), ("compare", "scale", "Comparison"), ("timing", "clock", "Timing"),
-             ("limits", "info", "Limits")]
+             ("monthly", "cal", "Monthly"), ("limits", "info", "Limits")]
     html('<div class="secbar"><div class="in">' + "".join(
         f'<a href="#{a}" target="_self">{icon(i)}<span>{lab}</span></a>' for a, i, lab in links) + "</div></div>")
 
@@ -1063,6 +1315,18 @@ def page_methods():
         "were matched to a scam by keywords in their titles. A scam counts as *sustained* if, after its first "
         "month with measurable search interest, at least half of the following months still show interest."
     )
+    st.markdown("### Month-by-month check")
+    st.markdown(
+        "To line up searches and warnings in time, we collected a third round of Google data in November 2026. "
+        "Thirteen search series (five scam types, each combining up to four terms with “+”, and eight single "
+        "cases) were each requested on their own for January 2020 to December 2025, monthly, three times, and "
+        "the three pulls were averaged. A weekly series for 柬埔寨 詐騙 (May 2022 – June 2023) separates the order "
+        "of events inside August 2022. Each series was compared with the number of matching non-routine press "
+        "releases in the same months (Pearson’s r). Its p value comes from shifting the search series round "
+        "the calendar 71 times and counting how often the shifted series fits as well. For the yearly check we "
+        "ranked 13 scam types by searches and by warnings and computed Spearman’s ρ for each year and with a "
+        "one-year lag."
+    )
     st.markdown("### Limitations")
     st.markdown(
         "- Google Trends values are relative indices from a sample of searches, not counts, and values from "
@@ -1071,7 +1335,9 @@ def page_methods():
         "- Press releases were selected by title keywords, so releases that mention scams only in the body are missed.\n"
         "- Warnings issued outside the press release website (Securities and Futures Commission, police social "
         "media, Anti-Deception Coordination Centre) are not included.\n"
-        "- Yearly counts are small."
+        "- Yearly counts are small.\n"
+        "- Google returns zero when too few people search for a term, so only three of the 13 month-by-month "
+        "series have search interest in more than half of the months."
     )
     st.markdown("### Data")
     d1, d2 = st.columns(2)
@@ -1083,6 +1349,12 @@ def page_methods():
                        "press_scam.csv", "text/csv", width="stretch")
     d2.download_button("Codebook (CSV)", codebook.to_csv(index=False).encode("utf-8-sig"),
                        "codebook_en.csv", "text/csv", width="stretch")
+    if val_trends is not None:
+        d1.download_button("Month-by-month search series (CSV)",
+                           val_trends.to_csv(index=False).encode("utf-8-sig"),
+                           "validation_trends.csv", "text/csv", width="stretch")
+        d2.download_button("Weekly series, Cambodia (CSV)", val_weekly.to_csv(index=False).encode("utf-8-sig"),
+                           "raw_validation_weekly.csv", "text/csv", width="stretch")
     footer()
 
 
