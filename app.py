@@ -187,6 +187,10 @@ h3 { font-size: 1.5rem !important; font-weight: 600 !important; margin-top: 2rem
 .tbl .pur { color: #7A2FE0; } .tbl .grn { color: #2E9E74; }
 .tbl.compact td { padding: 0.45rem 0.6rem 0.45rem 0; font-size: 0.88rem; }
 .tblwrap { overflow-x: auto; margin-top: 0.4rem; }
+.vtbl td, .vtbl th { white-space: nowrap; }
+.vtbl td.q { font-family: "Noto Sans TC", sans-serif; white-space: normal; min-width: 13rem; font-size: 0.85rem; }
+.vtbl tr.grp td { font-size: 0.78rem; font-weight: 600; color: #6B6C74; text-transform: uppercase;
+                  letter-spacing: 0.04em; background: #F6F6F8; padding-top: 0.45rem; padding-bottom: 0.45rem; }
 
 /* override Streamlit's own table styles (grid lines, outer frame) */
 [data-testid="stMarkdownContainer"] table.tbl, [data-testid="stMarkdownContainer"] table.spark {
@@ -1118,42 +1122,53 @@ def page_story():
                 src("Google Trends weekly data, May 2022 – June 2023 (June–December shown); info.gov.hk. "
                     "Hover over ◆ for the release title")
 
-            left, right = st.columns([1, 1.15], gap="medium")
-            with left:
-                with box("yearly_rho"):
-                    box_head("Do the rankings match in any single year?",
-                             "Spearman’s ρ between search and warning rankings of 13 scam types")
-                    yr = yearly_rho()
-                    legend([("Same year", SEARCH, None), ("Searches, then next year’s warnings", "#C6B0F7", None),
-                            ("Warnings, then next year’s searches", GOV, None)])
-                    fig = go.Figure()
-                    for col, name, colr in [("same", "Same year", SEARCH),
-                                            ("s_then_g", "Searches → next-year warnings", "#C6B0F7"),
-                                            ("g_then_s", "Warnings → next-year searches", GOV)]:
-                        fig.add_bar(x=yr["year"].astype(str), y=yr[col], name=name, marker_color=colr,
-                                    marker_line_width=0, hovertemplate=f"{name}, %{{x}}: ρ = %{{y:.2f}}<extra></extra>")
-                    fig.add_hline(y=0, line_color="#8B8C94", line_width=1)
-                    fig.update_layout(barmode="group", height=300, showlegend=False, bargap=0.25,
-                                      yaxis=dict(range=[-1, 1], gridcolor="#ECECEF", zeroline=False,
-                                                 title="ρ  (1 = same order, 0 = unrelated)"))
-                    show_chart(fig)
-                    src("Google Trends rising terms; info.gov.hk non-routine releases. No year comes close to "
-                        "significance")
-            with right:
-                with box("val_table"):
-                    box_head("All 13 series", "Same-month correlation between searches and releases")
-                    trs = ""
-                    for _, r in vs.iterrows():
+            with box("yearly_rho"):
+                box_head("Do the rankings match in any single year?",
+                         "Spearman’s ρ between search and warning rankings of 13 scam types")
+                yr = yearly_rho()
+                legend([("Same year", SEARCH, None), ("Searches, then next year’s warnings", "#C6B0F7", None),
+                        ("Warnings, then next year’s searches", GOV, None)])
+                fig = go.Figure()
+                for col, name, colr in [("same", "Same year", SEARCH),
+                                        ("s_then_g", "Searches → next-year warnings", "#C6B0F7"),
+                                        ("g_then_s", "Warnings → next-year searches", GOV)]:
+                    fig.add_bar(x=yr["year"].astype(str), y=yr[col], name=name, marker_color=colr,
+                                marker_line_width=0, text=yr[col].map(lambda v: "" if pd.isna(v) else signed(v)),
+                                textposition="outside", textfont=dict(size=11, color="#6B6C74"),
+                                hovertemplate=f"{name}, %{{x}}: ρ = %{{y:.2f}}<extra></extra>")
+                fig.add_hline(y=0, line_color="#8B8C94", line_width=1)
+                fig.update_layout(barmode="group", height=320, showlegend=False, bargap=0.3, bargroupgap=0.08,
+                                  yaxis=dict(range=[-1, 1], gridcolor="#ECECEF", zeroline=False, dtick=0.5,
+                                             title="ρ  (1 = same order, 0 = unrelated)"))
+                show_chart(fig)
+                src("Google Trends rising terms; info.gov.hk non-routine releases. No year comes close to "
+                    "significance; 2025 has no following year")
+
+            with box("val_table"):
+                box_head("All 13 search series, month by month",
+                         "Each series compared with the matching press releases of the same months")
+                fmt = lambda d: f"{d:%b %Y}" if d is not None and not pd.isna(d) else "–"
+                trs = ""
+                for kind, title in [("type", "Scam types (up to four terms combined)"), ("case", "Single cases")]:
+                    trs += f'<tr class="grp"><td colspan="9">{title}</td></tr>'
+                    for _, r in vs[vs["kind"] == kind].iterrows():
                         v, c = val_verdict(r)
+                        q = val_trends.loc[val_trends["series_id"] == r["sid"], "query"].iloc[0]
                         r_txt = "–" if np.isnan(r["r"]) else signed(r["r"])
-                        trs += (f'<tr><td class="lnk">{r["label"]}'
-                                f'{" <span class=grey>(type)</span>" if r["kind"] == "type" else ""}</td>'
-                                f'<td class="num grey">{r["nonzero"] * 100:.0f}%</td>'
-                                f'<td class="num">{r["releases"]}</td><td class="num">{r_txt}</td>'
+                        p_txt = "–" if np.isnan(r["p"]) else ("< 0.02" if r["p"] == 0 else f"{r['p']:.2f}")
+                        trs += (f'<tr><td class="lnk">{r["label"]}</td><td class="grey q">{q}</td>'
+                                f'<td class="num">{r["nonzero"] * 100:.0f}%</td>'
+                                f'<td class="pur">{fmt(r["peak_s"])}</td>'
+                                f'<td class="num">{r["releases"]}</td><td class="grn">{fmt(r["peak_r"])}</td>'
+                                f'<td class="num">{r_txt}</td><td class="num grey">{p_txt}</td>'
                                 f'<td><span class="badge {c}">{v}</span></td></tr>')
-                    html('<div class="tblwrap"><table class="tbl compact"><tr><th>Series</th>'
-                         '<th class="num">Months with searches</th><th class="num">Releases</th>'
-                         f'<th class="num">r</th><th>Result</th></tr>{trs}</table></div>')
+                html('<div class="tblwrap"><table class="tbl vtbl"><tr><th>Series</th><th>Search term</th>'
+                     '<th class="num">Months with searches</th><th>Search peak</th>'
+                     '<th class="num">Releases</th><th>Release peak</th><th class="num">r</th>'
+                     f'<th class="num">p</th><th>Result</th></tr>{trs}</table></div><div style="height:0.6rem"></div>'
+                     '<div class="box-s">Months with searches: share of the 72 months in which Google reported any '
+                     'interest. r: same-month correlation between search interest and the number of releases. '
+                     'p: share of 71 calendar shifts of the search line that fit as well or better.</div>')
 
     # ================= limits =================
     with section_card("limits"):
