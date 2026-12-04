@@ -747,9 +747,9 @@ def page_story():
 <div class="check">{ck}<div class="t1">RQ2 · What the government warned about</div>
 <div class="t2">{gov_imp_pct:.0f}% of warnings were about scammers posing as officials</div></div>
 <div class="check">{ck}<div class="t1">RQ3 · Do they match?</div>
-<div class="t2">Hardly: ranked by scam type, the two lists are unrelated (ρ = {signed(rho)})</div></div>
+<div class="t2">Hardly: ranked by scam type, the two lists are unrelated (ρ = {signed(rho)}), and no single year shows a real match either</div></div>
 <div class="check">{ck}<div class="t1">RQ4 · Who came first?</div>
-<div class="t2">It depends: HKeToll warnings came {hk_lead} months early; {no_press_txt} got none</div></div>
+<div class="t2">It depends: Cambodia job-scam searches rose days before the first warning, HKeToll warnings came {hk_lead} months early; {no_press_txt} got none</div></div>
 </div>""")
 
     # ================= searches =================
@@ -1025,7 +1025,9 @@ def page_story():
              '<th>First press release</th><th class="num">Releases</th><th>Who came first</th>'
              f'<th>Search pattern</th></tr>{trs}</table></div>'
              '<div class="box-s">Search pattern: share of months with measurable interest after the first '
-             'appearance; 50% or more counts as sustained.</div>')
+             'appearance; 50% or more counts as sustained. These five terms were requested together, so a single '
+             'small month can register early: HKeToll’s Nov 2020 is one such month. Requested on its own, '
+             'HKeToll first registers in Oct 2024.</div>')
 
         with box("detail"):
             names = {TERM_EN[t]: ("old", t) for t in TERM_EN}
@@ -1159,7 +1161,8 @@ def page_story():
              '<div class="sec-p">Search data show what people were curious or worried about, not how many were '
              'cheated, and Google Trends reports relative interest, not counts. On the government side we read only '
              'the official press release website; the Securities and Futures Commission, the police and the '
-             'Anti-Deception Coordination Centre publish many warnings elsewhere. A scam missing from press '
+             'Anti-Deception Coordination Centre publish many warnings elsewhere. Google also returns zero when too '
+             'few people search for a term, so most of the month-by-month series are flat for long stretches. A scam missing from press '
              'releases is not necessarily one the government ignored.</div>'
              '<div class="btns"><a class="btn" href="./methodology" target="_self">Read the methodology →</a>'
              '<a class="btn" href="./explore" target="_self">Explore the data →</a>'
