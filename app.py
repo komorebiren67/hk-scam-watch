@@ -187,8 +187,9 @@ h3 { font-size: 1.5rem !important; font-weight: 600 !important; margin-top: 2rem
 .tbl .pur { color: #7A2FE0; } .tbl .grn { color: #2E9E74; }
 .tbl.compact td { padding: 0.45rem 0.6rem 0.45rem 0; font-size: 0.88rem; }
 .tblwrap { overflow-x: auto; margin-top: 0.4rem; }
-.vtbl td, .vtbl th { white-space: nowrap; }
-.vtbl td.q { font-family: "Noto Sans TC", sans-serif; white-space: normal; min-width: 13rem; font-size: 0.85rem; }
+.vtbl td.term small { font-family: "Noto Sans TC", sans-serif; margin-top: 0.1rem; }
+.vtbl td.rp small { display: block; font-size: 0.75rem; color: #6B6C74; white-space: nowrap; }
+.vtbl td.term { white-space: normal; }
 .vtbl tr.grp td { font-size: 0.78rem; font-weight: 600; color: #6B6C74; text-transform: uppercase;
                   letter-spacing: 0.04em; background: #F6F6F8; padding-top: 0.45rem; padding-bottom: 0.45rem; }
 
@@ -1150,25 +1151,29 @@ def page_story():
                 fmt = lambda d: f"{d:%b %Y}" if d is not None and not pd.isna(d) else "–"
                 trs = ""
                 for kind, title in [("type", "Scam types (up to four terms combined)"), ("case", "Single cases")]:
-                    trs += f'<tr class="grp"><td colspan="9">{title}</td></tr>'
+                    trs += f'<tr class="grp"><td colspan="6">{title}</td></tr>'
                     for _, r in vs[vs["kind"] == kind].iterrows():
                         v, c = val_verdict(r)
                         q = val_trends.loc[val_trends["series_id"] == r["sid"], "query"].iloc[0]
                         r_txt = "–" if np.isnan(r["r"]) else signed(r["r"])
-                        p_txt = "–" if np.isnan(r["p"]) else ("< 0.02" if r["p"] == 0 else f"{r['p']:.2f}")
-                        trs += (f'<tr><td class="lnk">{r["label"]}</td><td class="grey q">{q}</td>'
+                        if not np.isnan(r["p"]):
+                            p_txt = "p < 0.02" if r["p"] == 0 else "p {:.2f}".format(r["p"])
+                            r_txt += f" <small>{p_txt}</small>"
+                        trs += (f'<tr><td class="term lnk">{r["label"]}<small>{q}</small></td>'
                                 f'<td class="num">{r["nonzero"] * 100:.0f}%</td>'
-                                f'<td class="pur">{fmt(r["peak_s"])}</td>'
-                                f'<td class="num">{r["releases"]}</td><td class="grn">{fmt(r["peak_r"])}</td>'
-                                f'<td class="num">{r_txt}</td><td class="num grey">{p_txt}</td>'
+                                f'<td class="num">{r["releases"]}</td>'
+                                f'<td><span class="pur">{fmt(r["peak_s"])}</span> · '
+                                f'<span class="grn">{fmt(r["peak_r"])}</span></td>'
+                                f'<td class="num rp">{r_txt}</td>'
                                 f'<td><span class="badge {c}">{v}</span></td></tr>')
-                html('<div class="tblwrap"><table class="tbl vtbl"><tr><th>Series</th><th>Search term</th>'
-                     '<th class="num">Months with searches</th><th>Search peak</th>'
-                     '<th class="num">Releases</th><th>Release peak</th><th class="num">r</th>'
-                     f'<th class="num">p</th><th>Result</th></tr>{trs}</table></div><div style="height:0.6rem"></div>'
+                html('<div class="tblwrap"><table class="tbl compact vtbl"><tr><th>Series and search term</th>'
+                     '<th class="num">Months with<br>searches</th><th class="num">Releases</th>'
+                     '<th>Peak: <span class="pur">search</span> · <span class="grn">releases</span></th>'
+                     f'<th class="num">r</th><th>Result</th></tr>{trs}</table></div>'
+                     '<div style="height:0.6rem"></div>'
                      '<div class="box-s">Months with searches: share of the 72 months in which Google reported any '
-                     'interest. r: same-month correlation between search interest and the number of releases. '
-                     'p: share of 71 calendar shifts of the search line that fit as well or better.</div>')
+                     'interest. r: same-month correlation between search interest and the number of releases; '
+                     'p is the share of 71 calendar shifts of the search line that fit as well or better.</div>')
 
     # ================= limits =================
     with section_card("limits"):
